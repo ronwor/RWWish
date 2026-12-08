@@ -12,6 +12,7 @@
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
   :root{
+    --radius: 16px;
     --bg: #0b0714;
     --bg-img: radial-gradient(1100px 600px at 8% -10%, rgba(120,50,180,.42), transparent 70%),
               radial-gradient(900px 520px at 102% 0%, rgba(200,50,120,.32), transparent 70%),
@@ -116,7 +117,7 @@
 
   .card{
     position:relative;display:flex;flex-direction:column;gap:8px;
-    padding:16px 16px 12px 18px;border-radius:16px;
+    padding:16px 16px 12px 18px;border-radius:var(--radius);
     border:1px solid var(--border);background:var(--card);
     cursor:pointer;overflow:hidden;
     transition:transform .22s ease,border-color .22s ease,box-shadow .22s ease;
@@ -275,10 +276,11 @@
     font-weight: 600; font-size: 13px;
     box-shadow: 0 10px 30px var(--shadow-color);
     transform: translateY(100px); opacity: 0;
-    transition: transform 0.3s cubic-bezier(0.2, 1.2, 0.4, 1), opacity 0.3s;
+    transition: transform 0.3s cubic-bezier(0.2, 1.2, 0.4, 1), opacity 0.3s, background 0.3s;
     z-index: 1000; pointer-events: none;
   }
   .toast.show { transform: translateY(0); opacity: 1; }
+  .toast.is-error { background: linear-gradient(120deg, #f43f5e, #ff8ba0); }
 
   @media(max-width:560px){
     body{padding: calc(18px + env(safe-area-inset-top, 0px)) 12px calc(60px + env(safe-area-inset-bottom, 0px))}
@@ -393,15 +395,32 @@
 
 <script>
 /* =========================================================
-   НАСТРОЙКИ SUPABASE (ЗАПОЛНИТЕ ЭТИ ДВЕ ПЕРЕМЕННЫЕ)
+   КОНСТАНТЫ
    ========================================================= */
-const SUPABASE_URL = 'https://rgxoaqnmoouxfkyyagtx.supabase.co'; // Например: 'https://abcdefgh.supabase.co'
-const SUPABASE_KEY = 'sb_publishable_WCYDS0WtJhqV-5fgxivMJg_QK9YsB1x'; // Например: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...'
+const SUPABASE_URL = 'https://rgxoaqnmoouxfkyyagtx.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_WCYDS0WtJhqV-5fgxivMJg_QK9YsB1x';
 
+const LS_KEY = 'mywatchlist_v6';
+const OLD_KEY = 'mywatchlist_v5';
+const LS_THEME = 'mywatchlist_theme';
+const TEST_USER_ID = 999999999;
+const SAVE_DEBOUNCE_MS = 400;
+const YEAR_MIN = 1800;
+const YEAR_MAX = 2100;
+
+/* =========================================================
+   SUPABASE INIT
+   ========================================================= */
 let supabaseClient = null;
 let USE_SUPABASE = false;
 
-if (SUPABASE_URL !== 'ВАШ_URL_ИЗ_SUPABASE' && SUPABASE_KEY !== 'ВАШ_ANON_КЛЮЧ_ИЗ_SUPABASE' && window.supabase) {
+if (
+  SUPABASE_URL &&
+  SUPABASE_KEY &&
+  !SUPABASE_URL.includes('ВАШ_URL') &&
+  !SUPABASE_KEY.includes('ВАШ_ANON') &&
+  window.supabase
+) {
   supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
   USE_SUPABASE = true;
 }
@@ -425,16 +444,21 @@ if (tg) {
     document.documentElement.style.setProperty(
       '--tg-viewport-stable-height', tg.viewportStableHeight + 'px'
     );
-  } catch(e) { console.warn('Telegram init error', e); }
+  } catch (e) { console.warn('Telegram init error', e); }
 }
 
-// Получаем ID пользователя Telegram (если открыто не в Telegram, используем тестовый ID 999999999)
+/* =========================================================
+   USER_ID
+   ВНИМАНИЕ: для продакшена обязательно валидируйте
+   tg.initData на сервере и настройте RLS в Supabase —
+   иначе публичный ключ позволяет читать чужие данные.
+   ========================================================= */
 let USER_ID = tg?.initDataUnsafe?.user?.id;
-if (!USER_ID) {
-  USER_ID = 999999999; 
-}
+if (!USER_ID) USER_ID = TEST_USER_ID;
 
-// Универсальные alert/confirm
+/* =========================================================
+   УВЕДОМЛЕНИЯ
+   ========================================================= */
 function showAlert(msg) {
   if (tg?.showAlert) tg.showAlert(String(msg));
   else alert(msg);
@@ -443,9 +467,18 @@ function showConfirm(msg) {
   if (tg?.showConfirm) return new Promise(r => tg.showConfirm(String(msg), r));
   return Promise.resolve(confirm(msg));
 }
+function showToast(msg, isError = false) {
+  const el = document.getElementById('toast');
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.toggle('is-error', !!isError);
+  el.classList.add('show');
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+}
 
 /* =========================================================
-   1. КАТЕГОРИИ, СТАТУСЫ, ТЕМЫ, ИСХОДНЫЕ ДАННЫЕ
+   КАТЕГОРИИ, СТАТУСЫ, ТЕМЫ, ИСХОДНЫЕ ДАННЫЕ
    ========================================================= */
 const CATS = {
   игра:   {label:'Игры',    emoji:'🎮', color:'#7dd3fc'},
@@ -466,7 +499,7 @@ const THEMES = {
   default: {
     name: 'Тёмная',
     vars: {
-      '--bg': '#0b0714', 
+      '--bg': '#0b0714',
       '--bg-img': 'radial-gradient(1100px 600px at 8% -10%, rgba(120,50,180,.42), transparent 70%), radial-gradient(900px 520px at 102% 0%, rgba(200,50,120,.32), transparent 70%), radial-gradient(900px 700px at 50% 125%, rgba(30,60,160,.3), transparent 70%)',
       '--card': 'rgba(255,255,255,.055)', '--border': 'rgba(255,255,255,.1)',
       '--text': '#efe8ff', '--muted': '#a596c4',
@@ -477,7 +510,7 @@ const THEMES = {
   light: {
     name: 'Светлая ☀️',
     vars: {
-      '--bg': '#f4effa', 
+      '--bg': '#f4effa',
       '--bg-img': 'radial-gradient(1100px 600px at 8% -10%, rgba(200,150,255,.3), transparent 70%), radial-gradient(900px 520px at 102% 0%, rgba(255,100,150,.2), transparent 70%)',
       '--card': 'rgba(255,255,255,0.85)', '--border': 'rgba(0,0,0,.08)',
       '--text': '#1a1029', '--muted': '#665a7a',
@@ -488,7 +521,7 @@ const THEMES = {
   cyberpunk: {
     name: 'Киберпанк ⚡',
     vars: {
-      '--bg': '#050505', 
+      '--bg': '#050505',
       '--bg-img': 'radial-gradient(1100px 600px at 8% -10%, rgba(0,255,255,.12), transparent 70%), radial-gradient(900px 520px at 102% 0%, rgba(255,255,0,.1), transparent 70%)',
       '--card': 'rgba(20,20,20,.85)', '--border': 'rgba(255,255,0,.25)',
       '--text': '#00ffff', '--muted': '#8899aa',
@@ -499,7 +532,7 @@ const THEMES = {
   forest: {
     name: 'Лесная 🌿',
     vars: {
-      '--bg': '#0a1a10', 
+      '--bg': '#0a1a10',
       '--bg-img': 'radial-gradient(1100px 600px at 8% -10%, rgba(20,100,50,.3), transparent 70%), radial-gradient(900px 520px at 102% 0%, rgba(100,200,100,.2), transparent 70%)',
       '--card': 'rgba(255,255,255,.06)', '--border': 'rgba(255,255,255,.1)',
       '--text': '#e0f2e9', '--muted': '#80a891',
@@ -510,7 +543,7 @@ const THEMES = {
   ocean: {
     name: 'Океан 🌊',
     vars: {
-      '--bg': '#04101e', 
+      '--bg': '#04101e',
       '--bg-img': 'radial-gradient(1100px 600px at 8% -10%, rgba(0,100,200,.4), transparent 70%), radial-gradient(900px 520px at 102% 0%, rgba(0,200,255,.2), transparent 70%)',
       '--card': 'rgba(255,255,255,.07)', '--border': 'rgba(100,200,255,.15)',
       '--text': '#d0e8ff', '--muted': '#7aa0cc',
@@ -521,7 +554,7 @@ const THEMES = {
   sunset: {
     name: 'Закат 🌅',
     vars: {
-      '--bg': '#1a0b14', 
+      '--bg': '#1a0b14',
       '--bg-img': 'radial-gradient(1100px 600px at 8% -10%, rgba(255,100,0,.3), transparent 70%), radial-gradient(900px 520px at 102% 0%, rgba(255,0,100,.3), transparent 70%)',
       '--card': 'rgba(255,255,255,.06)', '--border': 'rgba(255,255,255,.12)',
       '--text': '#ffe8d6', '--muted': '#b8938a',
@@ -611,163 +644,14 @@ const SEED = [
 ];
 
 /* =========================================================
-   2. ХРАНИЛИЩЕ (СИНХРОНИЗАЦИЯ)
+   СОСТОЯНИЕ
    ========================================================= */
-const LS_KEY = 'mywatchlist_v6';
-const OLD_KEY = 'mywatchlist_v5';
-const LS_THEME = 'mywatchlist_theme';
-
 let items = [];
 let ui = { cat:'все', status:'все', q:'', sort:'added', openId:null };
 let editingId = null;
 
-async function save() {
-  // Показываем плашку "Сохранено"
-  const toast = document.getElementById('toast');
-  if (toast) {
-    toast.classList.add('show');
-    clearTimeout(window.toastTimer);
-    window.toastTimer = setTimeout(() => toast.classList.remove('show'), 2000);
-  }
-
-  if (USE_SUPABASE && supabaseClient) {
-    try {
-      // Удаляем старые записи пользователя, чтобы избежать дублей
-      await supabaseClient.from('items').delete().eq('user_id', USER_ID);
-      
-      if (items.length === 0) return;
-
-      // Формируем массив для вставки
-      const rows = items.map(it => ({
-        user_id: USER_ID,
-        title: it.title,
-        category: it.category,
-        year: it.year || null,
-        note: it.note || '',
-        status: it.status || 'plan',
-        rating: it.rating || 0,
-        comments: it.comments || [],
-        created_at: new Date(it.createdAt).toISOString() // Сохраняем оригинальную дату
-      }));
-      
-      const { error } = await supabaseClient.from('items').insert(rows);
-      if (error) throw error;
-      
-      console.log('✅ Данные сохранены в Supabase');
-    } catch (e) {
-      console.error('Supabase save error:', e);
-      showAlert('Ошибка сохранения в облако. Проверьте интернет.');
-    }
-  } else {
-    // Резервный вариант: сохранение в localStorage (если Supabase не настроен)
-    try { 
-      localStorage.setItem(LS_KEY, JSON.stringify({items})); 
-    } catch(e) { 
-      if (e.name === 'QuotaExceededError') {
-        showAlert('⚠️ Память браузера переполнена.\n\nСкачайте резервную копию в Настройках и удалите старые записи.');
-      }
-      console.error('LocalSave failed', e); 
-    }
-  }
-}
-
-async function load() {
-  if (USE_SUPABASE && supabaseClient) {
-    try {
-      const { data, error } = await supabaseClient
-        .from('items')
-        .select('*')
-        .eq('user_id', USER_ID)
-        .order('created_at', { ascending: true });
-
-      if (error) throw error;
-
-      if (data && data.length > 0) {
-        // Данные есть, загружаем их
-        items = data.map(row => ({
-          id: row.id, // ID из базы (UUID)
-          title: row.title,
-          category: row.category,
-          year: row.year,
-          note: row.note || '',
-          status: row.status || 'plan',
-          rating: row.rating || 0,
-          comments: row.comments || [],
-          createdAt: new Date(row.created_at).getTime()
-        }));
-        return;
-      } else {
-        // Нет данных — заливаем стартовый список
-        console.log('Облако пустое, создаем стартовый список...');
-        const now = Date.now();
-        items = SEED.map((s,i)=>({
-          id: 's' + i + '_' + Math.random().toString(36).slice(2,7),
-          title: s[0],
-          category: CATS[s[1]] ? s[1] : 'другое',
-          year: s[2] || null,
-          note: '',
-          status: 'plan',
-          rating: 0,
-          comments: [],
-          createdAt: now - (SEED.length - i) * 1000
-        }));
-        await save(); // Сохраняем стартовый список в облако
-        return;
-      }
-    } catch (e) {
-      console.error('Supabase load error:', e);
-      showAlert('Ошибка загрузки из облака. Проверьте интернет.');
-      // Если ошибка, пробуем загрузить локально (на случай, если сеть отвалилась)
-    }
-  }
-
-  // --- Локальная загрузка (если Supabase не используется или произошла ошибка) ---
-  const dataEl = document.getElementById('embedded-data');
-  if (dataEl) {
-    try {
-      const parsed = JSON.parse(dataEl.textContent);
-      if (parsed && Array.isArray(parsed.items)) {
-        items = parsed.items;
-        dataEl.remove();
-        save();
-        return;
-      }
-    } catch(e) { console.error('Failed to parse embedded data', e); }
-  }
-
-  try{
-    let raw = localStorage.getItem(LS_KEY) || localStorage.getItem(OLD_KEY);
-    if(raw){
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed.items)) {
-        items = parsed.items.map(it => ({
-          ...it,
-          comments: Array.isArray(it.comments) ? it.comments : [],
-          rating: typeof it.rating === 'number' ? it.rating : 0,
-          status: it.status || 'plan'
-        }));
-        return;
-      }
-    }
-  }catch(e){ console.warn('load failed',e); }
-
-  const now = Date.now();
-  items = SEED.map((s,i)=>({
-    id: 's' + i + '_' + Math.random().toString(36).slice(2,7),
-    title: s[0],
-    category: CATS[s[1]] ? s[1] : 'другое',
-    year: s[2] || null,
-    note: '',
-    status: 'plan',
-    rating: 0,
-    comments: [],
-    createdAt: now - (SEED.length - i) * 1000
-  }));
-  save();
-}
-
 /* =========================================================
-   3. УТИЛИТЫ
+   УТИЛИТЫ
    ========================================================= */
 const esc = s => String(s).replace(/[&<>"']/g, c =>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -790,7 +674,221 @@ function nowLabel(){
 }
 
 /* =========================================================
-   4. РЕНДЕР
+   СОХРАНЕНИЕ — сериализованное + локальный бэкап
+   ========================================================= */
+let _saveQueue = Promise.resolve();
+let _debounceTimer = null;
+
+function saveLocal() {
+  try {
+    localStorage.setItem(LS_KEY, JSON.stringify({items}));
+  } catch (e) {
+    if (e.name === 'QuotaExceededError') {
+      showAlert('⚠️ Память браузера переполнена.\n\nСкачайте резервную копию в Настройках и удалите старые записи.');
+    }
+    console.error('LocalSave failed', e);
+  }
+}
+
+/**
+ * Умная синхронизация с Supabase:
+ *  - записи с _dbId → upsert (обновление)
+ *  - записи без _dbId → insert (новые)
+ *  - удалённые записи → delete
+ * Никакого «удалить всё и вставить заново» — риск потери данных устранён.
+ */
+async function _syncToSupabase() {
+  const { data: dbRows, error: fetchErr } = await supabaseClient
+    .from('items').select('id').eq('user_id', USER_ID);
+  if (fetchErr) throw fetchErr;
+
+  const dbIds = new Set((dbRows || []).map(r => r.id));
+  const localDbIds = new Set(items.filter(it => it._dbId).map(it => it._dbId));
+
+  // Удаляем записи, которых больше нет локально
+  const toDelete = [...dbIds].filter(id => !localDbIds.has(id));
+  if (toDelete.length) {
+    const { error } = await supabaseClient.from('items').delete().in('id', toDelete);
+    if (error) throw error;
+  }
+
+  // Обновляем существующие (upsert по _dbId)
+  const toUpdate = items.filter(it => it._dbId);
+  if (toUpdate.length) {
+    const rows = toUpdate.map(it => ({
+      id: it._dbId,
+      user_id: USER_ID,
+      title: it.title,
+      category: it.category,
+      year: it.year || null,
+      note: it.note || '',
+      status: it.status || 'plan',
+      rating: it.rating || 0,
+      comments: it.comments || [],
+      created_at: new Date(it.createdAt).toISOString()
+    }));
+    const { error } = await supabaseClient.from('items').upsert(rows);
+    if (error) throw error;
+  }
+
+  // Вставляем новые — и сохраняем выданные базой UUID в _dbId
+  const toInsert = items.filter(it => !it._dbId);
+  if (toInsert.length) {
+    const rows = toInsert.map(it => ({
+      user_id: USER_ID,
+      title: it.title,
+      category: it.category,
+      year: it.year || null,
+      note: it.note || '',
+      status: it.status || 'plan',
+      rating: it.rating || 0,
+      comments: it.comments || [],
+      created_at: new Date(it.createdAt).toISOString()
+    }));
+    const { data, error } = await supabaseClient.from('items').insert(rows).select('id');
+    if (error) throw error;
+    data.forEach((row, i) => { toInsert[i]._dbId = row.id; });
+  }
+}
+
+async function _doSave({ silent = false } = {}) {
+  // 1. Всегда сначала локальный бэкап
+  saveLocal();
+
+  // 2. Синхронизация с облаком (если настроено)
+  if (!USE_SUPABASE || !supabaseClient) {
+    if (!silent) showToast('✅ Сохранено');
+    return;
+  }
+
+  try {
+    await _syncToSupabase();
+    if (!silent) showToast('✅ Сохранено');
+  } catch (e) {
+    console.error('Supabase save error:', e);
+    // Данные не потеряны — они в localStorage
+    showToast('⚠️ Сохранено локально (ошибка облака)', true);
+  }
+}
+
+/** Немедленное сохранение, сериализованное — без гонок. */
+function save(opts = {}) {
+  clearTimeout(_debounceTimer);
+  _debounceTimer = null;
+  const next = _saveQueue.then(() => _doSave(opts)).catch(err => {
+    console.error('Save queue error:', err);
+  });
+  _saveQueue = next;
+  return next;
+}
+
+/** Отложенное сохранение для частых действий (звёзды, статус). */
+function scheduleSave() {
+  clearTimeout(_debounceTimer);
+  _debounceTimer = setTimeout(() => save(), SAVE_DEBOUNCE_MS);
+}
+
+/* =========================================================
+   ЗАГРУЗКА
+   ========================================================= */
+async function load() {
+  // 1. Supabase
+  if (USE_SUPABASE && supabaseClient) {
+    try {
+      const { data, error } = await supabaseClient
+        .from('items').select('*').eq('user_id', USER_ID)
+        .order('created_at', { ascending: true });
+      if (error) throw error;
+
+      if (data && data.length > 0) {
+        items = data.map(row => ({
+          id: row.id,
+          _dbId: row.id,
+          title: row.title,
+          category: row.category,
+          year: row.year,
+          note: row.note || '',
+          status: row.status || 'plan',
+          rating: row.rating || 0,
+          comments: row.comments || [],
+          createdAt: new Date(row.created_at).getTime()
+        }));
+        return;
+      } else {
+        // Облако пустое — создаём стартовый список
+        console.log('Облако пустое, создаём стартовый список...');
+        seedItems();
+        await save({ silent: true });
+        return;
+      }
+    } catch (e) {
+      console.error('Supabase load error:', e);
+      showToast('⚠️ Ошибка облака, загружаем локальные данные', true);
+      // падаем в fallback ниже
+    }
+  }
+
+  // 2. Embedded data (из скачанного HTML)
+  const dataEl = document.getElementById('embedded-data');
+  if (dataEl) {
+    try {
+      const parsed = JSON.parse(dataEl.textContent);
+      if (parsed && Array.isArray(parsed.items)) {
+        items = parsed.items.map(it => ({
+          ...it,
+          _dbId: it._dbId || null,
+          comments: Array.isArray(it.comments) ? it.comments : [],
+          rating: typeof it.rating === 'number' ? it.rating : 0,
+          status: it.status || 'plan'
+        }));
+        dataEl.remove();
+        await save({ silent: true });
+        return;
+      }
+    } catch(e) { console.error('Failed to parse embedded data', e); }
+  }
+
+  // 3. localStorage
+  try {
+    const raw = localStorage.getItem(LS_KEY) || localStorage.getItem(OLD_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed.items)) {
+        items = parsed.items.map(it => ({
+          ...it,
+          _dbId: it._dbId || null,
+          comments: Array.isArray(it.comments) ? it.comments : [],
+          rating: typeof it.rating === 'number' ? it.rating : 0,
+          status: it.status || 'plan'
+        }));
+        return;
+      }
+    }
+  } catch (e) { console.warn('Local load failed', e); }
+
+  // 4. Пусто — стартовый список
+  seedItems();
+  await save({ silent: true });
+}
+
+function seedItems() {
+  const now = Date.now();
+  items = SEED.map((s, i) => ({
+    id: 's' + i + '_' + Math.random().toString(36).slice(2, 7),
+    _dbId: null,
+    title: s[0],
+    category: CATS[s[1]] ? s[1] : 'другое',
+    year: s[2] || null,
+    note: '',
+    status: 'plan',
+    rating: 0,
+    comments: [],
+    createdAt: now - (SEED.length - i) * 1000
+  }));
+}
+
+/* =========================================================
+   РЕНДЕР
    ========================================================= */
 const gridEl      = document.getElementById('grid');
 const detailModal = document.getElementById('detailModal');
@@ -801,9 +899,9 @@ const settingsModal = document.getElementById('settingsModal');
 
 function filtered(){
   let list = items.slice();
-  if(ui.cat !== 'все')    list = list.filter(i => i.category === ui.cat);
-  if(ui.status !== 'все') list = list.filter(i => i.status === ui.status);
-  if(ui.q){
+  if (ui.cat !== 'все')    list = list.filter(i => i.category === ui.cat);
+  if (ui.status !== 'все') list = list.filter(i => i.status === ui.status);
+  if (ui.q){
     const q = ui.q.toLowerCase();
     list = list.filter(i => (i.title + ' ' + (i.note||'')).toLowerCase().includes(q));
   }
@@ -837,12 +935,14 @@ function cardHTML(it){
   </article>`;
 }
 
-function render(){
+function renderList() {
   const list = filtered();
   gridEl.innerHTML = list.length
     ? list.map(cardHTML).join('')
     : `<div class="empty">😕 Ничего не нашлось.<br>Измените фильтры или добавьте что-нибудь новое.</div>`;
+}
 
+function renderStats() {
   document.getElementById('statTotal').textContent    = items.length;
   document.getElementById('statPlan').textContent     = items.filter(i=>i.status==='plan').length;
   document.getElementById('statProgress').textContent = items.filter(i=>i.status==='progress').length;
@@ -852,6 +952,11 @@ function render(){
   document.getElementById('statAvg').textContent = rated.length
     ? (rated.reduce((s,i)=>s+i.rating,0) / rated.length).toFixed(1)
     : '—';
+}
+
+function render() {
+  renderList();
+  renderStats();
 }
 
 function buildChips(){
@@ -871,7 +976,7 @@ function buildChips(){
 }
 
 /* =========================================================
-   5. ДЕТАЛЬНАЯ МОДАЛКА
+   ДЕТАЛЬНАЯ МОДАЛКА
    ========================================================= */
 function renderDetail(){
   const it = items.find(x => x.id === ui.openId);
@@ -946,7 +1051,7 @@ function closeDetail(){
 }
 
 /* =========================================================
-   6. ФОРМА
+   ФОРМА
    ========================================================= */
 function openForm(id){
   editingId = id || null;
@@ -977,10 +1082,18 @@ formEl.addEventListener('submit', async e => {
   if(!title) return;
 
   const yearRaw = parseInt(el('year').value, 10);
+  let year = isNaN(yearRaw) ? null : yearRaw;
+
+  // Валидация года
+  if (year !== null && (year < YEAR_MIN || year > YEAR_MAX)) {
+    showAlert(`Год должен быть между ${YEAR_MIN} и ${YEAR_MAX}.`);
+    return;
+  }
+
   const data = {
     title,
     category: el('category').value,
-    year: isNaN(yearRaw) ? null : yearRaw,
+    year,
     note: el('note').value.trim()
   };
 
@@ -990,6 +1103,7 @@ formEl.addEventListener('submit', async e => {
   } else {
     items.push({
       id: uid('u'),
+      _dbId: null,
       ...data,
       status: 'plan',
       rating: 0,
@@ -998,331 +1112,24 @@ formEl.addEventListener('submit', async e => {
     });
   }
 
-  await save(); // Ждём сохранения
+  await save();
   closeForm();
   render();
   if(ui.openId) renderDetail();
 });
 
 /* =========================================================
-   7. ИМПОРТ/ЭКСПОРТ
+   ИМПОРТ/ЭКСПОРТ
    ========================================================= */
 function getCleanHTML() {
   const gridHTML = gridEl.innerHTML;
   gridEl.innerHTML = '';
-  
+
   const oldEmbedded = document.getElementById('embedded-data');
   if (oldEmbedded) oldEmbedded.remove();
-  
-  let htmlContent = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
+
+  const htmlContent = '<!DOCTYPE html>\n' + document.documentElement.outerHTML;
   gridEl.innerHTML = gridHTML;
-  
-  const safeJSON = JSON.stringify({ items }).replace(/</g, '\\u003c');
-  const scriptOpen = '<script id="embedded-data" type="application/json">';
-  const scriptClose = '<\/script>';
-  const dataScript = '\n' + scriptOpen + safeJSON + scriptClose + '\n';
-  
-  htmlContent = htmlContent.replace(/(<body[^>]*>)/i, function(match) {
-    return match + '\n' + dataScript;
-  });
-  
-  return htmlContent;
-}
 
-function downloadBlob(content, filename, mimeType) {
-  const blob = new Blob([content], {type: mimeType});
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  if (/Android|iPhone|iPad|iPod/.test(navigator.userAgent)) {
-    setTimeout(() => {
-      showAlert('💡 Если файл не скачался — нажмите ⋯ в правом верхнем углу Telegram и выберите "Открыть в браузере".');
-    }, 300);
-  }
-}
-
-document.getElementById('saveHtmlBtn').addEventListener('click', () => {
-  closeDetail(); closeForm(); closeSettings();
-  downloadBlob(getCleanHTML(), 'my_watchlist.html', 'text/html');
-});
-
-document.getElementById('importTxtBtn').addEventListener('click', () => {
-  document.getElementById('importFile').click();
-});
-
-document.getElementById('importFile').addEventListener('change', function(e) {
-  const file = e.target.files[0];
-  if (!file) return;
-
-  const reader = new FileReader();
-  reader.onload = async function(evt) {
-    const text = evt.target.result;
-    const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 0);
-    
-    if (lines.length === 0) {
-      showAlert('Файл пуст.');
-      return;
-    }
-
-    const now = Date.now();
-    lines.forEach((title, index) => {
-      items.push({
-        id: uid('imp'),
-        title: title,
-        category: 'другое',
-        year: null,
-        note: '',
-        status: 'plan',
-        rating: 0,
-        comments: [],
-        createdAt: now + index
-      });
-    });
-
-    await save();
-    render();
-    showAlert(`Импортировано ${lines.length} записей.`);
-    this.value = '';
-  };
-  reader.readAsText(file, 'UTF-8');
-});
-
-document.getElementById('exportJsonBtn').addEventListener('click', () => {
-  downloadBlob(
-    JSON.stringify({items}, null, 2),
-    `my_watchlist_backup_${new Date().toISOString().slice(0,10)}.json`,
-    'application/json'
-  );
-});
-
-document.getElementById('importJsonBtn').addEventListener('click', () => {
-  document.getElementById('importJsonFile').click();
-});
-
-document.getElementById('importJsonFile').addEventListener('change', function(e) {
-  const file = e.target.files[0];
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = async function(evt) {
-    try {
-      const parsed = JSON.parse(evt.target.result);
-      if (Array.isArray(parsed.items)) {
-        items = parsed.items.map(it => ({
-          ...it,
-          comments: Array.isArray(it.comments) ? it.comments : [],
-          rating: Number(it.rating) || 0,
-          status: it.status || 'plan'
-        }));
-        await save();
-        render();
-        closeSettings();
-        showAlert('База данных загружена!');
-      } else {
-        showAlert('Неверный формат файла.');
-      }
-    } catch (err) {
-      showAlert('Ошибка чтения JSON.');
-    }
-    this.value = '';
-  };
-  reader.readAsText(file, 'UTF-8');
-});
-
-document.getElementById('resetDataBtn').addEventListener('click', async () => {
-  const ok = await showConfirm('Удалить все изменения и вернуть исходный список?');
-  if (ok) {
-    localStorage.removeItem(LS_KEY);
-    localStorage.removeItem(OLD_KEY);
-    if (USE_SUPABASE && supabaseClient) {
-      await supabaseClient.from('items').delete().eq('user_id', USER_ID);
-    }
-    location.reload();
-  }
-});
-
-/* ---- Темы ---- */
-function applyTheme(themeKey) {
-  const theme = THEMES[themeKey] || THEMES['default'];
-  const root = document.documentElement;
-  for (const [key, value] of Object.entries(theme.vars)) {
-    root.style.setProperty(key, value);
-  }
-  localStorage.setItem(LS_THEME, themeKey);
-  document.querySelectorAll('.theme-item').forEach(el => {
-    el.classList.toggle('active', el.dataset.theme === themeKey);
-  });
-}
-
-function buildThemeUI() {
-  const grid = document.getElementById('themeGrid');
-  grid.innerHTML = Object.entries(THEMES).map(([key, t]) => `
-    <div class="theme-item" data-theme="${key}">${t.name}</div>
-  `).join('');
-  grid.addEventListener('click', (e) => {
-    const item = e.target.closest('.theme-item');
-    if (item) applyTheme(item.dataset.theme);
-  });
-}
-
-function openSettings(){ settingsModal.classList.add('show'); }
-function closeSettings(){ settingsModal.classList.remove('show'); }
-
-/* =========================================================
-   8. СОБЫТИЯ
-   ========================================================= */
-document.addEventListener('click', async e => {
-  const star = e.target.closest('.star');
-  if(!star) return;
-  e.preventDefault();
-  const holder = star.closest('[data-stars]');
-  if(!holder) return;
-  const it = items.find(x => x.id === holder.dataset.stars);
-  if(!it) return;
-  const val = Number(star.dataset.val);
-  it.rating = (it.rating === val) ? 0 : val;
-  await save();
-  render();
-  if(ui.openId === it.id) renderDetail();
-  if (tg?.HapticFeedback) tg.HapticFeedback.impactOccurred('light');
-});
-
-gridEl.addEventListener('click', e => {
-  if(e.target.closest('.star')) return;
-  const card = e.target.closest('.card');
-  if(card) openDetail(card.dataset.id);
-});
-
-document.getElementById('catChips').addEventListener('click', e => {
-  const chip = e.target.closest('.chip');
-  if(!chip) return;
-  document.querySelectorAll('#catChips .chip').forEach(c => c.classList.remove('active'));
-  chip.classList.add('active');
-  ui.cat = chip.dataset.cat;
-  render();
-});
-
-document.getElementById('statusChips').addEventListener('click', e => {
-  const chip = e.target.closest('.chip');
-  if(!chip) return;
-  document.querySelectorAll('#statusChips .chip').forEach(c => c.classList.remove('active'));
-  chip.classList.add('active');
-  ui.status = chip.dataset.st;
-  render();
-});
-
-document.getElementById('sortSel').addEventListener('change', e => {
-  ui.sort = e.target.value;
-  render();
-});
-
-document.getElementById('search').addEventListener('input', e => {
-  ui.q = e.target.value.trim();
-  render();
-});
-
-detailBody.addEventListener('click', async e => {
-  const statusBtn = e.target.closest('[data-status]');
-  if(statusBtn){
-    const it = items.find(x => x.id === ui.openId);
-    if(it){
-      it.status = statusBtn.dataset.status;
-      await save(); 
-      renderDetail(); 
-      render();
-    }
-    return;
-  }
-
-  const delComment = e.target.closest('[data-cdel]');
-  if(delComment){
-    const it = items.find(x => x.id === ui.openId);
-    if(it){
-      it.comments = it.comments.filter(c => c.id !== delComment.dataset.cdel);
-      await save(); 
-      renderDetail(); 
-      render();
-    }
-    return;
-  }
-
-  const editBtn = e.target.closest('[data-edit]');
-  if(editBtn){ openForm(editBtn.dataset.edit); return; }
-
-  const delBtn = e.target.closest('[data-del]');
-  if(delBtn){
-    const it = items.find(x => x.id === delBtn.dataset.del);
-    if(it){
-      showConfirm(`Удалить «${it.title}»?`).then(async ok => {
-        if (ok) {
-          items = items.filter(x => x.id !== it.id);
-          await save(); 
-          closeDetail(); 
-          render();
-        }
-      });
-    }
-  }
-});
-
-detailBody.addEventListener('submit', async e => {
-  if(!e.target.matches('[data-cform]')) return;
-  e.preventDefault();
-  const input = e.target.querySelector('[data-cinput]');
-  const text = input.value.trim();
-  if(!text) return;
-  const it = items.find(x => x.id === ui.openId);
-  if(!it) return;
-  it.comments.push({ id: uid('c'), text, date: nowLabel() });
-  await save();
-  renderDetail();
-  render();
-  const again = detailBody.querySelector('[data-cinput]');
-  if(again) again.focus();
-});
-
-document.getElementById('addBtn').addEventListener('click', () => openForm(null));
-document.getElementById('formCancel').addEventListener('click', closeForm);
-document.getElementById('settingsBtn').addEventListener('click', openSettings);
-document.getElementById('settingsClose').addEventListener('click', closeSettings);
-
-detailModal.addEventListener('click', e => { if(e.target === detailModal) closeDetail(); });
-formModal.addEventListener('click',   e => { if(e.target === formModal)   closeForm();   });
-settingsModal.addEventListener('click', e => { if(e.target === settingsModal) closeSettings(); });
-
-document.addEventListener('keydown', e => {
-  if(e.key !== 'Escape') return;
-  if(settingsModal.classList.contains('show')) closeSettings();
-  else if(formModal.classList.contains('show')) closeForm();
-  else if(detailModal.classList.contains('show')) closeDetail();
-});
-
-window.addEventListener('storage', (e) => {
-  if (e.key === LS_KEY) {
-    load(); render();
-    if (ui.openId) renderDetail();
-  }
-});
-
-/* =========================================================
-   9. СТАРТ (Асинхронный из-за загрузки из облака)
-   ========================================================= */
-(async () => {
-  // Показываем индикатор загрузки, пока ждем ответ от базы данных
-  gridEl.innerHTML = '<div class="empty">⏳ Загрузка данных...</div>';
-  
-  await load();
-  
-  buildChips();
-  buildThemeUI();
-  const savedTheme = localStorage.getItem(LS_THEME) || 'default';
-  applyTheme(savedTheme);
-  render();
-})();
-</script>
-</body>
-</html>
+  // Защита от `</script>` внутри JSON
+  const
